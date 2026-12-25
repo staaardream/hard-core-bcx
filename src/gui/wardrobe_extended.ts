@@ -2,9 +2,9 @@ import { isEqual } from "lodash-es";
 import { BCX_setTimeout } from "../BCXContext";
 import { getChatroomCharacter } from "../characters";
 import { sendQuery } from "../modules/messaging";
-import { itemMergeProperties, parseWardrobeImportData, ValidationCanAccessCheck, WardrobeDoImport, WardrobeImportCheckChangesLockedItem, WardrobeImportMakeFilterFunction } from "../modules/wardrobe";
+import { itemBundleGetProperty, itemMergeProperties, parseWardrobeImportData, setAppearanceOverrideScreen, ValidationCanAccessCheck, WardrobeDoImport, WardrobeImportCheckChangesLockedItem, WardrobeImportMakeFilterFunction } from "../modules/wardrobe";
 import { arrayUnique, clampWrap, isObject } from "../utils";
-import { DrawImageEx, getVisibleGroupName, InfoBeep, isBind, isBody, isCloth, isCosplay, itemColorsEquals, smartGetAssetGroup } from "../utilsClub";
+import { DrawImageEx, getVisibleGroupName, isBind, isBody, isCloth, isCosplay, itemColorsEquals, smartGetAssetGroup } from "../utilsClub";
 import { GuiSubscreen } from "./subscreen";
 
 enum ScreenState {
@@ -82,6 +82,7 @@ export function ExtendedWardrobeInit() {
 export class GuiWardrobeExtended extends GuiSubscreen {
 
 	private screenState: ScreenState = ScreenState.main;
+	private currentPage: number = 0;
 	private readonly hiddenElements = new Set<HTMLElement>();
 
 	private readonly exitCallback: (newScreen: GuiWardrobeExtended | null) => void;
@@ -127,8 +128,8 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 		this.data = data;
 
 		const chatroomCharacter = character.MemberNumber && getChatroomCharacter(character.MemberNumber);
-		this.allowCosplay = character.IsPlayer() || character.OnlineSharedSettings?.BlockBodyCosplay === false;
-		this.allowBody = character.IsPlayer() || character.OnlineSharedSettings?.AllowFullWardrobeAccess === true;
+		this.allowCosplay = character.IsPlayer() || character.OnlineSharedSettings?.BlockBodyCosplay === false || WardrobeIsPreviewCharacter(character);
+		this.allowBody = character.IsPlayer() || character.OnlineSharedSettings?.AllowFullWardrobeAccess === true || WardrobeIsPreviewCharacter(character);
 		if (chatroomCharacter && chatroomCharacter.BCXVersion && (!this.allowCosplay || !this.allowBody)) {
 			sendQuery("rule_alt_allow_changing_appearance", undefined, chatroomCharacter.MemberNumber).then(res => {
 				if (res) {
@@ -406,9 +407,18 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 		DrawText(`Choose ${category.title}`, 900 + 390, 165 + 34, "Black");
 		MainCanvas.textAlign = "center";
 		DrawButton(900 + 120, 173, 200, 48, "<<< Back", "White");
-		for (let i = 0; i < AssetGroups.length; i++) {
-			const row = i % 10;
-			const column = Math.floor(i / 10);
+
+		const totalPages = Math.max(1, Math.ceil(AssetGroups.length / 30));
+		if (this.currentPage >= totalPages) this.currentPage = Math.max(0, totalPages - 1);
+
+		DrawButton(1600, 173, 100, 48, "< Prev", this.currentPage > 0 ? "White" : "#888");
+		DrawButton(1720, 173, 100, 48, `Page ${this.currentPage + 1}/${totalPages}`, "White");
+		DrawButton(1840, 173, 100, 48, "Next >", this.currentPage < totalPages - 1 ? "White" : "#888");
+
+		for (let i = this.currentPage * 30; i < Math.min((this.currentPage + 1) * 30, AssetGroups.length); i++) {
+			const visualIndex = i % 30;
+			const row = visualIndex % 10;
+			const column = Math.floor(visualIndex / 10);
 			const group = AssetGroups[i];
 
 			const current = this.originalData.find(item => item.Group === group.Name);
@@ -446,13 +456,24 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 		const AssetGroups = AssetGroup.filter(category.filter);
 
 		if (MouseIn(900 + 120, 173, 200, 48)) {
+			this.currentPage = 0;
 			this.screenState = ScreenState.main;
 			return;
 		}
 
-		for (let i = 0; i < AssetGroups.length; i++) {
-			const row = i % 10;
-			const column = Math.floor(i / 10);
+		const totalPages = Math.max(1, Math.ceil(AssetGroups.length / 30));
+		if (MouseIn(1600, 173, 100, 48) && this.currentPage > 0) {
+			this.currentPage--;
+			return;
+		} else if (MouseIn(1840, 173, 100, 48) && this.currentPage < totalPages - 1) {
+			this.currentPage++;
+			return;
+		}
+
+		for (let i = this.currentPage * 30; i < Math.min((this.currentPage + 1) * 30, AssetGroups.length); i++) {
+			const visualIndex = i % 30;
+			const row = visualIndex % 10;
+			const column = Math.floor(visualIndex / 10);
 			const group = AssetGroups[i];
 
 			const matches = checkImportItemNoChange(group.Name, this.data, this.originalData);
@@ -483,9 +504,18 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 		DrawText(`Choose lock types`, 900 + 390, 165 + 34, "Black");
 		MainCanvas.textAlign = "center";
 		DrawButton(900 + 120, 173, 200, 48, "<<< Back", "White");
-		for (let i = 0; i < LOCK_TYPES_LIST.length; i++) {
-			const row = i % 10;
-			const column = Math.floor(i / 10);
+
+		const totalPages = Math.max(1, Math.ceil(LOCK_TYPES_LIST.length / 30));
+		if (this.currentPage >= totalPages) this.currentPage = Math.max(0, totalPages - 1);
+
+		DrawButton(1600, 173, 100, 48, "< Prev", this.currentPage > 0 ? "White" : "#888");
+		DrawButton(1720, 173, 100, 48, `Page ${this.currentPage + 1}/${totalPages}`, "White");
+		DrawButton(1840, 173, 100, 48, "Next >", this.currentPage < totalPages - 1 ? "White" : "#888");
+
+		for (let i = this.currentPage * 30; i < Math.min((this.currentPage + 1) * 30, LOCK_TYPES_LIST.length); i++) {
+			const visualIndex = i % 30;
+			const row = visualIndex % 10;
+			const column = Math.floor(visualIndex / 10);
 			const lock = LOCK_TYPES_LIST[i];
 
 			const requested = importedLockTypes.has(lock.Name as AssetLockType);
@@ -509,13 +539,24 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 			.map(g => g.Property.LockedBy));
 
 		if (MouseIn(900 + 120, 173, 200, 48)) {
+			this.currentPage = 0;
 			this.screenState = ScreenState.main;
 			return;
 		}
 
-		for (let i = 0; i < LOCK_TYPES_LIST.length; i++) {
-			const row = i % 10;
-			const column = Math.floor(i / 10);
+		const totalPages = Math.max(1, Math.ceil(LOCK_TYPES_LIST.length / 30));
+		if (MouseIn(1600, 173, 100, 48) && this.currentPage > 0) {
+			this.currentPage--;
+			return;
+		} else if (MouseIn(1840, 173, 100, 48) && this.currentPage < totalPages - 1) {
+			this.currentPage++;
+			return;
+		}
+
+		for (let i = this.currentPage * 30; i < Math.min((this.currentPage + 1) * 30, LOCK_TYPES_LIST.length); i++) {
+			const visualIndex = i % 30;
+			const row = visualIndex % 10;
+			const column = Math.floor(visualIndex / 10);
 			const lock = LOCK_TYPES_LIST[i];
 
 			const requested = importedLockTypes.has(lock.Name as AssetLockType);
@@ -544,17 +585,18 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 		if (MouseIn(1515, 45, 207, 50)) {
 			BCX_setTimeout(async () => {
 				if (typeof navigator.clipboard.readText !== "function") {
-					InfoBeep("Please press Ctrl+V", 5_000);
+					ToastManager.info("Please press Ctrl+V", { duration: 5_000 });
 					return;
 				}
 				const data = await navigator.clipboard.readText();
 				const parsedData = parseWardrobeImportData(data);
 				if (typeof parsedData === "string") {
-					InfoBeep(parsedData, 5_000);
+					ToastManager.info(parsedData, { duration: 5_000 });
 					return;
 				}
 
-				this.exitCallback(new GuiWardrobeExtended(
+				// We swap in a new screen with the pasted data
+				setAppearanceOverrideScreen(new GuiWardrobeExtended(
 					this.exitCallback,
 					this.character,
 					this.allowBindsBase,
@@ -602,6 +644,7 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 			}
 
 			if (MouseIn(1400, 250, 350, 50) && !this.getGlobalSelectorState("clothes").disabled) {
+				this.currentPage = 0;
 				this.screenState = ScreenState.clothSelect;
 			}
 
@@ -623,6 +666,7 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 			}
 
 			if (MouseIn(1400, 350, 350, 50) && !this.getGlobalSelectorState("cosplay").disabled) {
+				this.currentPage = 0;
 				this.screenState = ScreenState.cosplaySelect;
 			}
 
@@ -644,6 +688,7 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 			}
 
 			if (MouseIn(1400, 450, 350, 50) && !this.getGlobalSelectorState("body").disabled) {
+				this.currentPage = 0;
 				this.screenState = ScreenState.bodySelect;
 			}
 
@@ -715,6 +760,7 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 			}
 
 			if (MouseIn(1400, 850, 350, 50) && !this.getLocksState().disabled) {
+				this.currentPage = 0;
 				this.screenState = ScreenState.lockSelect;
 			}
 		} else if (this.screenState === ScreenState.clothSelect) {
@@ -746,7 +792,7 @@ export class GuiWardrobeExtended extends GuiSubscreen {
 		const piercingsState = this.getGlobalSelectorState("piercings");
 
 		this.allowLocks =
-			this.data.some(a => a.Property?.Effect?.includes("Lock")) &&
+			this.data.some(a => itemBundleGetProperty(a)?.Effect?.includes("Lock")) &&
 			(this.allowBinds && itemsState.checked !== "no" && !itemsState.disabled ||
 				this.allowPiercings && piercingsState.checked !== "no" && !piercingsState.disabled ||
 				this.allowCollar && collarState.checked !== "no" && !collarState.disabled);
@@ -883,14 +929,20 @@ function checkImportItemNoChange(group: AssetGroupName, a: ItemBundle[], b: Item
 		return true;
 	if (item1 === undefined || item2 === undefined)
 		return false;
+
+	const asset1 = AssetGet("Female3DCG", group, item1.Name);
+	const asset2 = AssetGet("Female3DCG", group, item2.Name);
+	if (!asset1 || !asset2) {
+		return false;
+	}
 	return (
 		item1.Group === item2.Group &&
 		item1.Name === item2.Name &&
-		itemColorsEquals(item1.Color, item2.Color) &&
+		itemColorsEquals(item1.Color, item2.Color, asset1, asset2) &&
 		(item1.Difficulty ?? 0) === (item2.Difficulty ?? 0) &&
 		isEqual(
-			item1.Property ?? {},
-			itemMergeProperties(item1.Property, item2.Property, { includeNoncursableProperties: true, lockAssignMemberNumber: Player.MemberNumber }) ?? {}
+			itemBundleGetProperty(item1) ?? {},
+			itemMergeProperties(itemBundleGetProperty(item1), itemBundleGetProperty(item2), { includeNoncursableProperties: true, lockAssignMemberNumber: Player.MemberNumber }) ?? {}
 		) &&
 		isEqual(item1.Craft, item2.Craft)
 	);

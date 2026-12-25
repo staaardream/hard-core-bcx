@@ -107,7 +107,7 @@ export class ModuleMiscPatches extends BaseModule {
 		hookFunction("AsylumEntranceCanWander", 0, () => true);
 
 		hookFunction("CheatFactor", 1, (args, next) => {
-			const [CheatName, Factor] = args as [string, number];
+			const [CheatName, Factor] = args;
 
 			if (CheatName === "CantLoseMistress" && cheatIsEnabled(MiscCheat.CantLoseMistress)) {
 				return Factor;
@@ -147,7 +147,7 @@ export class ModuleMiscPatches extends BaseModule {
 			ServerPlayerInventorySync();
 		};
 
-		patchFunction("LoginStableItems", { 'LogQuery("JoinedStable", "PonyExam") || LogQuery("JoinedStable", "TrainerExam")': "true" });
+		patchFunction("LoginStableItems", { 'LogQuery("PonyExam", "JoinedStable") || LogQuery("TrainerExam", "JoinedStable")': "true" });
 
 		cheatChangeHooks[MiscCheat.GivePandoraKey] = enabled => {
 			for (const item of PANDORA_CHEAT_ONLY_ITEMS) {

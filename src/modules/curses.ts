@@ -4,15 +4,31 @@ import { arrayUnique, capitalizeFirstLetter, dictionaryProcess, formatTimeInterv
 import { ChatRoomActionMessage, ChatRoomSendLocal, getCharacterName, getVisibleGroupName, isAssetGroupName, itemColorsEquals } from "../utilsClub";
 import { AccessLevel, checkPermissionAccess, registerPermission } from "./authority";
 import { notifyOfChange, queryHandlers } from "./messaging";
-import { modStorageSync } from "./storage";
+import { modStorageSync, modStorageSyncBatch } from "./storage";
 import { LogEntryType, logMessage } from "./log";
 import { moduleIsEnabled } from "./presets";
 import { ModuleCategory, Preset, ConditionsLimit } from "../constants";
 import { callOriginal, hookFunction, removeAllHooksByModule, trackFunction } from "../patching";
 import { Command_fixExclamationMark, COMMAND_GENERIC_ERROR, Command_pickAutocomplete, Command_selectGroup, Command_selectGroupAutocomplete, registerWhisperCommand } from "./commands";
-import { ConditionsAutocompleteSubcommand, ConditionsConditionBlockedByRule, ConditionsCheckAccess, ConditionsGetCategoryData, ConditionsGetCategoryPublicData, ConditionsGetCondition, ConditionsRegisterCategory, ConditionsRemoveCondition, ConditionsRunSubcommand, ConditionsSetCondition, ConditionsSubcommand, ConditionsSubcommands, ConditionsUpdate, ConditionsCategoryInfluencedByRule } from "./conditions";
+import {
+	ConditionsIsConditionInEffect,
+	ConditionsAutocompleteSubcommand,
+	ConditionsConditionBlockedByRule,
+	ConditionsCheckAccess,
+	ConditionsGetCategoryData,
+	ConditionsGetCategoryPublicData,
+	ConditionsGetCondition,
+	ConditionsRegisterCategory,
+	ConditionsRemoveCondition,
+	ConditionsRunSubcommand,
+	ConditionsSetCondition,
+	ConditionsSubcommand,
+	ConditionsSubcommands,
+	ConditionsUpdate,
+	ConditionsCategoryInfluencedByRule,
+} from "./conditions";
 import { cursedChange, CURSES_TRIGGER_TEXTS, CURSES_TRIGGER_TEXTS_BATCH } from "./cursesConstants";
-import { BCX_setInterval } from "../BCXContext";
+import { BCX_setInterval, BCX_setTimeout } from "../BCXContext";
 import { ValidationVerifyCraftData } from "./wardrobe";
 import { BCXGlobalEventSystem } from "../event";
 
@@ -51,24 +67,25 @@ function isCursePaused() {
 	return CURSE_INACTIVE_SCREENS.some(v => v()) || CurrentCharacter?.IsNpc();
 }
 
-// R122 type backport
-interface ColorPickerInitOptions {
-	/** A callback to-be executed upon closing the color picker. */
-	onExit?: (colorState: {
-		colors: string[];
-		opacity: number[];
-		initialColors: string[];
-		initialOpacity: number[];
-		defaultColors: string[];
-		defaultOpacity: number[];
-	}, save: boolean, root: null | HTMLElement) => void;
-	/** Whether the color picker should be disabled or not */
-	disabled?: boolean;
-	/** A custom heading to-be assigned to the color picker's `<h1>` element */
-	heading?: string | Element | readonly (string | Element)[];
+const BCColorSchema = zod.custom<BCColor>((val) => {
+	if (typeof val !== "string") return false;
+
+	return (
+		["Default", "Black", "White", "Asian"].includes(val) ||
+		/^#(?:[0-9a-fA-F]{3}){1,2}$/.test(val)
+	);
+});
+
+const ItemColorSchema = zod.union([
+	BCColorSchema,
+	zod.array(BCColorSchema),
+]);
+
+export function curseShouldCurseDifficulty(group: AssetGroup | null | undefined): boolean {
+	return group?.Category !== "Appearance";
 }
 
-export function curseMakeSavedProperty(properties: ItemProperties | undefined): ItemProperties {
+export function curseMakeSavedProperty(properties: ItemProperties | undefined, group?: AssetGroup | null): ItemProperties {
 	const result: ItemProperties = {};
 
 	if (isObject(properties)) {
@@ -82,6 +99,8 @@ export function curseMakeSavedProperty(properties: ItemProperties | undefined): 
 				} else {
 					console.error(`HardCoreClub: Bad effect of properties: `, properties.Effect);
 				}
+			} else if (key === "Difficulty" && !curseShouldCurseDifficulty(group)) {
+				continue;
 			} else if (!CURSE_IGNORED_PROPERTIES.has(key) && properties[key] !== undefined) {
 				// @ts-expect-error: Copying member between same type objects
 				result[key] = cloneDeep(properties[key]);
@@ -97,8 +116,8 @@ function curseCreateCurseItemInfo(item: Item): CursedItemInfo {
 		Name: item.Asset.Name,
 		curseProperty: false,
 		Difficulty: item.Difficulty || undefined,
-		Color: (item.Color && item.Color !== "Default") ? cloneDeep(item.Color) : undefined,
-		Property: curseMakeSavedProperty(item.Property),
+		Color: !ItemColorIsDefault(item) ? cloneDeep(item.Color) : undefined,
+		Property: curseMakeSavedProperty(item.Property, item.Asset.Group),
 		Craft: ValidationVerifyCraftData(item.Craft, item.Asset).result,
 	};
 
@@ -130,6 +149,11 @@ export function curseDefaultItemCurseProperty(asset: Asset): boolean {
 }
 
 export function curseItem(Group: AssetGroupName, curseProperty: boolean | null, character: ChatroomCharacter | null, showMessage: boolean = true): boolean {
+	// Cursing changes both the curse and the log; save only once (it was saved 3 times per curse)
+	return modStorageSyncBatch(() => curseItemUnbatched(Group, curseProperty, character, showMessage));
+}
+
+function curseItemUnbatched(Group: AssetGroupName, curseProperty: boolean | null, character: ChatroomCharacter | null, showMessage: boolean): boolean {
 	if (!moduleIsEnabled(ModuleCategory.Curses))
 		return false;
 
@@ -222,15 +246,17 @@ export function curseBatch(mode: "items" | "clothes" | "body", includingEmpty: b
 		}
 	}
 
-	for (const group of assetGroups) {
-		if (ConditionsGetCondition("curses", group.Name))
-			continue;
-		if (character && !ConditionsCheckAccess("curses", group.Name, character))
-			continue;
-		if (!curseItem(group.Name, null, character, false))
-			return false;
-	}
-	return true;
+	return modStorageSyncBatch(() => {
+		for (const group of assetGroups) {
+			if (ConditionsGetCondition("curses", group.Name))
+				continue;
+			if (character && !ConditionsCheckAccess("curses", group.Name, character))
+				continue;
+			if (!curseItem(group.Name, null, character, false))
+				return false;
+		}
+		return true;
+	});
 }
 
 export function curseLift(Group: AssetGroupName, character: ChatroomCharacter | null): boolean {
@@ -298,6 +324,9 @@ export class ModuleCurses extends BaseModule {
 		color: [],
 		autoremove: [],
 	};
+
+	private pendingAppearanceUpdate: boolean = false;
+	private appearanceUpdateTimer: number | null = null;
 
 	init() {
 		registerPermission("curses_normal", {
@@ -658,6 +687,14 @@ export class ModuleCurses extends BaseModule {
 					console.warn(`HardCoreClub: Unknown cursed item ${group}:${info.Name}, removing it`, info);
 					return false;
 				}
+
+				if (isObject(info.Property) && "Difficulty" in info.Property && !curseShouldCurseDifficulty(assetGroup)) {
+					delete info.Property.Difficulty;
+					if (Object.keys(info.Property).length === 0) {
+						delete info.Property;
+					}
+					console.info(`BCX: Removed cursed Difficulty from clothing/body curse ${group}:${info.Name}`);
+				}
 				return true;
 			},
 			loadCategorySpecificGlobalData: (data) => {
@@ -880,15 +917,15 @@ export class ModuleCurses extends BaseModule {
 					const validator: ZodType<CursedItemInfo | null> = zod.object({
 						Name: zod.string(),
 						curseProperty: zod.boolean(),
-						Color: zod.union([zod.string(), zod.array(zod.string())]).optional(),
+						Color: ItemColorSchema.optional(),
 						Difficulty: zod.number().optional(),
 						Property: zod.custom<ItemProperties>(isObject).optional(),
-						Craft: zod.any(),
+						Craft: zod.any().optional(),
 						itemRemove: zod.literal(true).optional(),
 					}).nullable();
 					const validationResult = validator.safeParse(data);
 					if (!validationResult.success) {
-						return [false, JSON.stringify(validationResult.error.format(), undefined, "\t")];
+						return [false, JSON.stringify(zod.prettifyError(validationResult.error), undefined, "\t")];
 					}
 					const validatedData = validationResult.data;
 					if (validatedData != null && AssetGet("Female3DCG", condition, validatedData.Name) == null) {
@@ -938,11 +975,11 @@ export class ModuleCurses extends BaseModule {
 				const character = getChatroomCharacter(params.sourceMemberNumber);
 				if (curse &&
 					result.item.Asset.Name === curse.Name &&
-					!itemColorsEquals(curse.Color, result.item.Color) &&
+					!itemColorsEquals(curse.Color, result.item.Color, result.item.Asset, result.item.Asset) &&
 					character &&
 					checkPermissionAccess("curses_color", character)
 				) {
-					if (result.item.Color && result.item.Color !== "Default") {
+					if (!ItemColorIsDefault(result.item)) {
 						curse.Color = cloneDeep(result.item.Color);
 					} else {
 						delete curse.Color;
@@ -954,10 +991,7 @@ export class ModuleCurses extends BaseModule {
 			return result;
 		}, ModuleCategory.Curses);
 
-		hookFunction("ColorPickerReload", 0, (_args, _next) => {
-			// Shenanigens to get rid of the `never` types due to a lack of R122 `ColorPickerReload` declarations
-			const args = _args as [options?: null | ColorPickerInitOptions];
-			const next = _next as never as (arg: typeof args) => null | HTMLElement;
+		hookFunction("ColorPickerReload", 0, (args, next) => {
 
 			if (!ItemColorCharacter?.IsPlayer() || !ItemColorItem) {
 				return next(args);
@@ -993,7 +1027,7 @@ export class ModuleCurses extends BaseModule {
 						modStorageSync();
 					}
 				};
-			} else if (curseCondition.active) {
+			} else if (ConditionsIsConditionInEffect("curses", ItemColorItem.Asset.Group.Name)) {
 				options.disabled = true;
 				options.heading = [
 					ElementCreate({ tag: "q", children: [ItemColorItem.Asset.Description] }),
@@ -1019,6 +1053,10 @@ export class ModuleCurses extends BaseModule {
 		if (this.resetTimer !== null) {
 			clearInterval(this.resetTimer);
 			this.resetTimer = null;
+		}
+		if (this.appearanceUpdateTimer !== null) {
+			clearTimeout(this.appearanceUpdateTimer);
+			this.appearanceUpdateTimer = null;
 		}
 		removeAllHooksByModule(ModuleCategory.Curses);
 	}
@@ -1065,8 +1103,7 @@ export class ModuleCurses extends BaseModule {
 		if (curse === null) {
 			if (currentItem && currentItem.Asset.Group.AllowNone) {
 				InventoryRemove(Player, group, false);
-				CharacterRefresh(Player, true);
-				ChatRoomCharacterUpdate(Player);
+				this.queueAppearanceUpdate();
 				this.pendingMessages.remove.push(currentItem.Asset.Description);
 				BCXGlobalEventSystem.emitEvent("curseTrigger", {
 					action: "remove",
@@ -1095,13 +1132,13 @@ export class ModuleCurses extends BaseModule {
 		}
 
 		if (!currentItem) {
-			currentItem = {
-				Asset: asset,
-				Color: curse.Color != null ? cloneDeep(curse.Color) : "Default",
-				Property: curse.Property != null ? cloneDeep(curse.Property) : {},
-				Craft: ValidationVerifyCraftData(curse.Craft, asset).result,
-				Difficulty: curse.Difficulty != null ? curse.Difficulty : 0,
-			};
+			currentItem = AppearanceItem.fromAsset(asset, {
+				color: curse.Color,
+				property: curse.Property,
+				craft: ValidationVerifyCraftData(curse.Craft, asset).result,
+				difficulty: curse.Difficulty,
+			});
+
 			// re-init extended properties to avoid problems in recent BC versions
 			ExtendedItemInit(Player, currentItem, false, false);
 			curse.Property = curseCreateCurseItemInfo(currentItem).Property;
@@ -1118,6 +1155,11 @@ export class ModuleCurses extends BaseModule {
 					continue;
 
 				if (CURSE_IGNORED_PROPERTIES.has(key)) {
+					delete curseProperty[key];
+					continue;
+				}
+
+				if (key === "Difficulty" && !curseShouldCurseDifficulty(assetGroup)) {
 					delete curseProperty[key];
 					continue;
 				}
@@ -1164,18 +1206,14 @@ export class ModuleCurses extends BaseModule {
 			if (!changeType) changeType = "update";
 		}
 
-		if (!itemColorsEquals(curse.Color, currentItem.Color)) {
-			if (curse.Color === undefined || curse.Color === "Default") {
-				delete currentItem.Color;
-			} else {
-				currentItem.Color = cloneDeep(curse.Color);
-			}
+		const curseColor = curse.Color ? ServerParseColor(currentItem.Asset, curse.Color, currentItem.Asset.Group.ColorSchema) : [...currentItem.Asset.DefaultColor];
+		if (!itemColorsEquals(curseColor, currentItem.Color, currentItem.Asset, currentItem.Asset)) {
+			currentItem.Color = cloneDeep(curseColor);
 			if (!changeType) changeType = "color";
 		}
 
 		if (changeType) {
-			CharacterRefresh(Player, true);
-			ChatRoomCharacterUpdate(Player);
+			this.queueAppearanceUpdate();
 			this.pendingMessages[changeType].push(asset.Description);
 			BCXGlobalEventSystem.emitEvent("curseTrigger", {
 				action: changeType,
@@ -1194,7 +1232,35 @@ export class ModuleCurses extends BaseModule {
 		}
 	}
 
+	/**
+	 * Marks the player's appearance as changed by a curse. The refresh and server update are done once for all changes:
+	 * at the end of the curse tick, or right after the current action when outside of it (e.g. lifting all curses).
+	 */
+	private queueAppearanceUpdate(): void {
+		this.pendingAppearanceUpdate = true;
+		if (this.appearanceUpdateTimer === null) {
+			this.appearanceUpdateTimer = BCX_setTimeout(() => {
+				this.appearanceUpdateTimer = null;
+				this.flushAppearanceUpdate();
+			}, 0);
+		}
+	}
+
+	private flushAppearanceUpdate(): void {
+		if (this.appearanceUpdateTimer !== null) {
+			clearTimeout(this.appearanceUpdateTimer);
+			this.appearanceUpdateTimer = null;
+		}
+		if (!this.pendingAppearanceUpdate)
+			return;
+		this.pendingAppearanceUpdate = false;
+		CharacterRefresh(Player, true);
+		ChatRoomCharacterUpdate(Player);
+	}
+
 	private afterCurseTick(): void {
+		this.flushAppearanceUpdate();
+
 		for (const changeType of Object.keys(this.pendingMessages) as (cursedChange | "autoremove")[]) {
 			const list = this.pendingMessages[changeType];
 			if (list.length === 0)
@@ -1234,8 +1300,8 @@ export class ModuleCurses extends BaseModule {
 				currentItem.Asset.Name === data.data.Name &&
 				InventoryGetLock(currentItem) == null
 			) {
-				InventoryRemove(Player, curse, true);
-				ChatRoomCharacterUpdate(Player);
+				InventoryRemove(Player, curse, false);
+				this.queueAppearanceUpdate();
 				this.pendingMessages.autoremove.push(currentItem.Asset.Description);
 				BCXGlobalEventSystem.emitEvent("curseTrigger", {
 					action: "autoremove",

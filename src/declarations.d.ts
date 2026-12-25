@@ -2,6 +2,8 @@
 declare const BCX_VERSION: string;
 declare const BCX_DEVEL: boolean;
 declare const BCX_SAVE_AUTH: string;
+/** The minimum supported BC version for BCX */
+declare const BC_VERSION_MIN: typeof GameVersion;
 
 interface Window {
 	BCX_Loaded?: boolean;
@@ -18,6 +20,14 @@ interface PlayerOnlineSettings {
 	BCXDataCleared?: number;
 }
 
+/** BCX added buttons to the appearance menu */
+type BCX_AppearanceMenuButtons =
+	| "BCX_Search"
+	| "BCX_SearchExit"
+	| "BCX_Import"
+	| "BCX_Export"
+	| AppearanceMenuButtonType;
+
 /** BCX added buttons to the character dialog */
 type BCX_DialogMenuButton =
 	| "BCX_RemoteDisabled"
@@ -31,7 +41,7 @@ type BCX_DialogMenuButton =
 	| "BCX_ActivityDisabled"
 	| "BCX_Search"
 	| "BCX_SearchExit"
-	| DialogMenuButton;
+	| DialogMenuButtonType;
 
 type BCX_BackgroundTag =
 	| "[BCX] Hidden"
@@ -104,10 +114,10 @@ type BCX_LogCategory =
 interface CursedItemInfo {
 	Name: string;
 	curseProperty: boolean;
-	Color?: string | string[];
+	Color?: ItemColor;
 	Difficulty?: number;
 	Property?: ItemProperties;
-	Craft?: CraftingItem;
+	Craft?: CraftingPartialItem;
 	itemRemove?: true | undefined;
 }
 
@@ -270,6 +280,7 @@ type BCX_Rule =
 	| "block_using_unowned_items"
 	| "block_changing_emoticon"
 	| "block_ui_icons_names"
+	| "block_BCX_access_to_others"
 	| "alt_restrict_hearing"
 	| "alt_restrict_sight"
 	| "alt_eyes_fullblind"
@@ -312,7 +323,7 @@ type BCX_Rule =
 	| "speech_greet_order"
 	| "speech_block_antigarble"
 	| "speech_replace_spoken_words"
-	// | "speech_using_honorifics"
+	| "speech_using_honorifics"
 	| "speech_force_retype"
 	| "greet_room_order"
 	| "greet_new_guests"
@@ -345,6 +356,7 @@ type BCX_Rule =
 	| "setting_relog_keeps_restraints"
 	| "setting_leashed_roomchange"
 	| "setting_room_rejoin"
+	| "setting_lock_timer_limit"
 	| "setting_plug_vibe_events"
 	| "setting_allow_tint_effects"
 	| "setting_allow_blur_effects"
@@ -372,6 +384,9 @@ type RuleCustomData = {
 	};
 	block_tying_others: {
 		onlyMoreDominantsToggle: boolean;
+	};
+	block_BCX_access_to_others: {
+		onlyWhenRestrainedToggle: boolean;
 	};
 	block_keyuse_others: {
 		allowOwnerLocks: boolean;
@@ -435,9 +450,17 @@ type RuleCustomData = {
 	};
 	alt_allow_changing_appearance: {
 		minimumRole: import("./modules/authority").AccessLevel;
+		allowedMembers: number[];
+	};
+	speech_block_gagged_ooc: {
+		allowWhispers: boolean;
+	};
+	speech_block_ooc: {
+		allowWhispers: boolean;
 	};
 	speech_specific_sound: {
 		soundWhitelist: string[];
+		allowWhispers: boolean;
 	};
 	speech_doll_talk: {
 		maxWordLength: number;
@@ -477,9 +500,9 @@ type RuleCustomData = {
 	speech_replace_spoken_words: {
 		stringWithReplacingSyntax: string;
 	};
-	// speech_using_honorifics: {
-	// 	stringWithRuleSyntax: string;
-	// },
+	speech_using_honorifics: {
+		stringWithRuleSyntax: string;
+	};
 	greet_room_order: {
 		greetingSentence: string;
 		affectEmotes: boolean;
@@ -561,7 +584,7 @@ type RuleCustomData = {
 		restore: boolean;
 	};
 	setting_sensdep: {
-		value: SettingsSensDepName;
+		value: ImmersionSensDepName;
 		disableExamine: boolean;
 		hideMessages: boolean;
 	};
@@ -585,6 +608,9 @@ type RuleCustomData = {
 		value: boolean;
 		remakeRooms: boolean;
 	};
+	setting_lock_timer_limit: {
+		value: LockTimerLimitName;
+	};
 	setting_plug_vibe_events: {
 		value: boolean;
 		restore: boolean;
@@ -600,6 +626,9 @@ type RuleCustomData = {
 	setting_upsidedown_view: {
 		value: boolean;
 		restore: boolean;
+	};
+	block_BCX_permissions: {
+		onlyWhenRestrainedToggle: boolean;
 	};
 };
 
@@ -796,6 +825,7 @@ interface ModStorage {
 	relationships: import("./modules/relationships").RelationshipData[];
 	wardrobeDefaultExtended: boolean;
 	compatibilityCheckerWarningIgnore?: string;
+	showAppearanceImportButton: boolean;
 }
 
 interface ExtensionSettings {

@@ -1,15 +1,18 @@
 import { join } from "path";
-import { BannerPlugin, Configuration, DefinePlugin, RuleSetRule } from "webpack";
+import type { Configuration, RuleSetRule } from "webpack";
+import webpack from "webpack";
+const { BannerPlugin, DefinePlugin } = webpack;
 import "webpack-dev-server";
 import CopyPlugin from "copy-webpack-plugin";
 import TerserPlugin from "terser-webpack-plugin";
 import { CleanWebpackPlugin } from "clean-webpack-plugin";
 
-import packageJson from "./package.json";
+import packageJson from "./package.json" with { type: "json" };
 import simpleGit from "simple-git";
 
 const WEBPACK_DEV_SERVER_PORT = 8082;
 
+const __dirname = import.meta.dirname;
 const SRC_DIR = join(__dirname, "src");
 const DIST_DIR = join(__dirname, "dist");
 const STATIC_DIR = join(__dirname, "static");
@@ -28,6 +31,7 @@ export default async function (env: WebpackEnv): Promise<Configuration> {
 	const git = simpleGit();
 	let BCX_VERSION = packageJson.version;
 	let BCX_DEVEL = false;
+	let BC_VERSION_MIN = packageJson.minBCVersion;
 	if ((await git.status()).modified.length > 0) {
 		BCX_VERSION += `-DEV-${new Date().toISOString().replace(/[-:T]/g, "").replace(/\.[0-9]*Z/, "")}`;
 		BCX_DEVEL = true;
@@ -90,6 +94,7 @@ export default async function (env: WebpackEnv): Promise<Configuration> {
 				BCX_VERSION: JSON.stringify(BCX_VERSION),
 				BCX_DEVEL: JSON.stringify(BCX_DEVEL),
 				BCX_SAVE_AUTH: JSON.stringify(BCX_SAVE_AUTH),
+				BC_VERSION_MIN: JSON.stringify(BC_VERSION_MIN),
 			}),
 			new BannerPlugin({
 				banner: `// BCX: Bondage Club Extended

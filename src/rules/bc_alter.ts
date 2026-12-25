@@ -2,7 +2,7 @@ import { ConditionsLimit, ModuleCategory } from "../constants";
 import { registerRule, RuleType } from "../modules/rules";
 import { AccessLevel, getCharacterAccessLevel } from "../modules/authority";
 import { hookFunction, trackFunction } from "../patching";
-import { ChatRoomActionMessage, getCharacterName, InfoBeep, isRoomLocked, isRoomPrivate, updateChatroom } from "../utilsClub";
+import { ChatRoomActionMessage, getCharacterName, InfoBeep, updateChatroom } from "../utilsClub";
 import { ChatroomCharacter, getChatroomCharacter } from "../characters";
 import { getAllCharactersInRoom, registerEffectBuilder } from "../characters";
 import { isObject } from "../utils";
@@ -294,7 +294,7 @@ export function initRules_bc_alter() {
 			if (
 				newState
 				&& DialogSelfMenuSelected === "Expression"
-				&& DialogSelfMenuMapping.Expression.C.IsPlayer()
+				&& DialogSelfMenuMapping.Expression.C?.IsPlayer()
 			) {
 				// If the expression menu is open, reload it in order to re-evaluate the disabled state of the `blindness` menu button
 				DialogSelfMenuMapping.Expression.Reload();
@@ -509,15 +509,17 @@ export function initRules_bc_alter() {
 			},
 		},
 		init(state) {
-			hookFunction("ChatRoomMenuClick", 2, (args, next) => {
-				if (!state.isEnforced)
+
+			hookFunction("ChatRoomMenuPerformAction", 2, (args, next) => {
+				if (!state.isEnforced || args[0] !== "Exit")
 					return next(args);
 
 				const oldSlowTimer = ChatRoomSlowtimer;
-				next(args);
+				const res = next(args);
 				if (state.customData && oldSlowTimer === 0 && ChatRoomSlowtimer > 0) {
 					ChatRoomSlowtimer = CurrentTime + state.customData.leaveTime * 1000;
 				}
+				return res;
 			});
 		},
 	});
@@ -677,59 +679,32 @@ export function initRules_bc_alter() {
 			attempt_infoBeep: "You are forbidden from changing room settings while restrained",
 		},
 		load(state) {
-			hookFunction("ChatAdminLoad", 0, (args, next) => {
+			hookFunction("ChatAdminCanEdit", 0, (args, next) => {
 				const ret = next(args);
 				if (state.isEnforced && ChatRoomPlayerIsAdmin() && Player.IsRestrained()) {
-					document.getElementById("InputName")?.setAttribute("disabled", "disabled");
-					document.getElementById("InputDescription")?.setAttribute("disabled", "disabled");
-					document.getElementById("InputSize")?.setAttribute("disabled", "disabled");
-					document.getElementById("InputAdminList")?.setAttribute("disabled", "disabled");
+					return false;
 				}
 				return ret;
 			});
-			hookFunction("ChatAdminRun", 0, (args, next) => {
-				next(args);
+			hookFunction("ChatAdminLoad", 0, async (args, next) => {
+				const ret = await next(args);
+
 				if (state.isEnforced && ChatRoomPlayerIsAdmin() && Player.IsRestrained()) {
-					DrawButton(505, 172, 300, 60, TextGet("Language" + ChatAdminDefaultLanguage), "#ebebe4", "", "", true);
-					DrawButton(125, 770, 250, 65, TextGet("AddOwnerAdminList"), "#ebebe4", "", "", true);
-					DrawButton(390, 770, 250, 65, TextGet("AddLoverAdminList"), "#ebebe4", "", "", true);
-					DrawBackNextButton(1300, 450, 500, 60, BackgroundsTextGet(ChatAdminData!.Background!), "#ebebe4", "",
-						() => BackgroundsTextGet((ChatAdminBackgroundIndex === 0) ? ChatAdminBackgroundList![ChatAdminBackgroundList!.length - 1] : ChatAdminBackgroundList![ChatAdminBackgroundIndex - 1]),
-						() => BackgroundsTextGet((ChatAdminBackgroundIndex >= ChatAdminBackgroundList!.length - 1) ? ChatAdminBackgroundList![0] : ChatAdminBackgroundList![ChatAdminBackgroundIndex + 1]),
-						true
+					const button = ElementButton.Create("bcx-admin-limit-bound",
+						null,
+						{
+							image: "Icons/Question.png",
+							tooltip: "Some settings are not available due to a BCX rule",
+							noStyling: true,
+						}
 					);
-					DrawButton(1840, 450, 60, 60, "", "#ebebe4", "Icons/Small/Preference.png", "", true);
-					DrawBackNextButton(1625, 550, 275, 60, TextGet("Game" + ChatAdminData!.Game), "#ebebe4", "", () => "", () => "", true);
-					DrawButton(1426, 728, 64, 64, "", "#ebebe4", isRoomPrivate(ChatAdminData!) ? "Icons/Checked.png" : "", "", true);
-					DrawButton(1756, 728, 64, 64, "", "#ebebe4", isRoomLocked(ChatAdminData!) ? "Icons/Checked.png" : "", "", true);
-					DrawRect(100, 850, 1125, 70, "#ffff88");
-					DrawEmptyRect(100, 850, 1125, 70, "Black");
-					DrawText("Some settings are not available due to a BCX rule.", 650, 885, "Black", "Gray");
+					ElementWrap("chat-admin-screen-menu")?.append(button);
 				}
-			});
-			hookFunction("ChatAdminClick", 5, (args, next) => {
-				if (state.isEnforced && ChatRoomPlayerIsAdmin() && Player.IsRestrained() && (
-					MouseIn(505, 172, 300, 60) ||
-					MouseIn(1300, 75, 600, 350) ||
-					MouseIn(1840, 450, 60, 60) ||
-					MouseIn(1300, 450, 500, 60) ||
-					MouseIn(1625, 550, 275, 60) ||
-					MouseIn(1426, 728, 64, 64) ||
-					MouseIn(1756, 728, 64, 64) ||
-					MouseIn(125, 770, 250, 65) ||
-					MouseIn(390, 770, 250, 65)
-				))
-					return;
-				return next(args);
-			});
-			hookFunction("CommonSetScreen", 5, (args, next) => {
-				if (state.isEnforced && args[0] === "Online" && args[1] === "ChatBlockItem" && ChatRoomPlayerIsAdmin() && Player.IsRestrained()) {
-					ChatBlockItemEditable = false;
-				}
-				return next(args);
+
+				return ret;
 			});
 			hookFunction("ChatRoomAdminAction", 5, (args, next) => {
-				const ActionType = args[1] as string;
+				const ActionType = args[0] as string;
 				if (state.isEnforced && Player.IsRestrained() &&
 					ActionType !== "Kick" && ActionType !== "Ban"
 				) {
@@ -814,24 +789,24 @@ export function initRules_bc_alter() {
 				let old = state.internalData;
 				if (old !== undefined) {
 					if (old === Player.Name) {
-						old = "";
+						old = undefined;
 					}
 					if (Player.Nickname !== old) {
 						Player.Nickname = old;
-						ServerAccountUpdate.QueueData({ Nickname: old }, true);
+						ServerAccountUpdate.QueueData({ Nickname: old ?? null as never }, true);
 					}
 				}
 			}
 		},
 		tick(state) {
 			if (state.isEnforced && state.customData) {
-				let nick = state.customData.nickname.trim();
+				let nick: string | undefined = state.customData.nickname.trim();
 				if (nick === Player.Name) {
-					nick = "";
+					nick = undefined;
 				}
 				if (Player.Nickname !== nick) {
 					Player.Nickname = nick;
-					ServerAccountUpdate.QueueData({ Nickname: nick }, true);
+					ServerAccountUpdate.QueueData({ Nickname: nick ?? null as never }, true);
 					state.trigger();
 					return true;
 				}
@@ -1026,20 +1001,33 @@ export function initRules_bc_alter() {
 		name: "Allow changing the whole appearance",
 		type: RuleType.Alt,
 		loggable: false,
-		shortDescription: "of PLAYER_NAME - for the defined roles",
+		shortDescription: "of PLAYER_NAME - for the defined roles and members",
 		keywords: ["force", "setting", "wardrobe", "body", "modifications"],
-		longDescription: "This rule lets you define a minimum role which (and all higher roles) has permission to fully change the whole appearance of PLAYER_NAME (body and cosplay items), ignoring the settings of the BC online preferences 'Allow others to alter your whole appearance' and 'Prevent others from changing cosplay items'. So this rule can define a group of people which is allowed, while everyone else is not. IMPORTANT: Only other BCX users will be able to change PLAYER_NAME's appearance if this rule allows them to, while the BC settings would forbid them to.",
+		longDescription: "This rule lets you define a minimum role which (and all higher roles) has permission to fully change the whole appearance of PLAYER_NAME (body and cosplay items), ignoring the settings of the BC online preferences 'Allow others to alter your whole appearance' and 'Prevent others from changing cosplay items'. Specific member numbers can also be allowed, even if they do not have that role. So this rule can define a group of people which is allowed, while everyone else is not. To allow only listed members, set the minimum role as high as possible. IMPORTANT: Only other BCX users will be able to change PLAYER_NAME's appearance if this rule allows them to, while the BC settings would forbid them to.",
 		defaultLimit: ConditionsLimit.blocked,
 		dataDefinition: {
 			minimumRole: {
 				type: "roleSelector",
 				default: AccessLevel.owner,
 				description: "Minimum role that is allowed:",
+				Y: 320,
+			},
+			allowedMembers: {
+				type: "memberNumberList",
+				default: [],
+				description: "Member numbers also allowed:",
+				Y: 490,
+				options: {
+					pageSize: 2,
+				},
 			},
 		},
 		init(state) {
 			queryHandlers.rule_alt_allow_changing_appearance = (sender) => {
-				return state.inEffect && !!state.customData && getCharacterAccessLevel(sender) <= state.customData.minimumRole;
+				return state.inEffect && !!state.customData && (
+					getCharacterAccessLevel(sender) <= state.customData.minimumRole ||
+					(state.customData.allowedMembers ?? []).includes(sender.MemberNumber)
+				);
 			};
 			let appearanceCharacterAllowed: null | number = null;
 			hookFunction("CharacterAppearanceLoadCharacter", 0, (args, next) => {
@@ -1074,7 +1062,10 @@ export function initRules_bc_alter() {
 		},
 		load(state) {
 			const allow = (memberNumber: number): boolean => {
-				return state.inEffect && !!state.customData && getCharacterAccessLevel(memberNumber) <= state.customData.minimumRole;
+				return state.inEffect && !!state.customData && (
+					getCharacterAccessLevel(memberNumber) <= state.customData.minimumRole ||
+					(state.customData.allowedMembers ?? []).includes(memberNumber)
+				);
 			};
 			hookFunction("ValidationCanAddOrRemoveItem", 4, (args, next) => {
 				const params = args[1];

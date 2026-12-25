@@ -4,7 +4,7 @@ import { AccessLevel, getCharacterAccessLevel } from "../modules/authority";
 import { registerSpeechHook, SpeechMessageInfo, falteringSpeech, SpeechHookAllow } from "../modules/speech";
 import { callOriginal, hookFunction } from "../patching";
 import { getChatroomCharacter } from "../characters";
-import { dictionaryProcess, escapeRegExp, isObject } from "../utils";
+import { dictionaryProcess, escapeRegExp, isObject, wildcardToWordRegExp } from "../utils";
 import { ChatRoomSendLocal, getCharacterName } from "../utilsClub";
 import { BCX_setTimeout } from "../BCXContext";
 import { modStorage } from "../modules/storage";
@@ -51,11 +51,19 @@ export function initRules_bc_speech_control() {
 		},
 		defaultLimit: ConditionsLimit.normal,
 		dataDefinition: {
+			allowWhispers: {
+				Y: 370,
+				type: "toggle",
+				default: false,
+				description: "Allow whispers",
+			},
 			soundWhitelist: {
+				Y: 490,
 				type: "stringList",
 				default: [],
 				description: "Set the allowed sounds:",
 				options: {
+					pageSize: 3,
 					validate: /^\p{L}*$/iu,
 				},
 			},
@@ -63,7 +71,7 @@ export function initRules_bc_speech_control() {
 		init(state) {
 			const check = (msg: SpeechMessageInfo): boolean => {
 				const sounds = state.customData?.soundWhitelist;
-				if (sounds && sounds.length > 0 && (msg.type === "Chat" || msg.type === "Whisper")) {
+				if (sounds && sounds.length > 0 && (msg.type === "Chat" || !state.customData.allowWhispers && msg.type === "Whisper")) {
 					const message = (msg.originalMessage).toLocaleLowerCase();
 					return checkMessageForSounds(sounds, message);
 				}
@@ -97,22 +105,27 @@ export function initRules_bc_speech_control() {
 			attempt_log: "PLAYER_NAME tried to use OOC in a message while gagged",
 			log: "PLAYER_NAME used OOC in a message while gagged",
 		},
+		dataDefinition: {
+			allowWhispers: {
+				Y: 370,
+				type: "toggle",
+				default: false,
+				description: "Allow whispers",
+			},
+		},
 		defaultLimit: ConditionsLimit.blocked,
 		init(state) {
-
-			//const check = (msg: SpeechMessageInfo): boolean => !msg.hasOOC || Player.CanTalk();
-
+			const check = (msg: SpeechMessageInfo): boolean => !msg.hasOOC || Player.CanTalk() || msg.type !== "Chat" && (state.customData?.allowWhispers || msg.type !== "Whisper");
 			registerSpeechHook({
 				allowSend: (msg) => {
-					if (state.isEnforced && msg.hasOOC && !Player.CanTalk()) {
+					if (state.isEnforced && !check(msg)) {
 						state.triggerAttempt();
-						console.log("OOC talk was blocked while gagged");
 						return SpeechHookAllow.BLOCK;
 					}
 					return SpeechHookAllow.ALLOW;
 				},
 				onSend: (msg) => {
-					if (state.inEffect && msg.hasOOC) {
+					if (state.inEffect && !check(msg)) {
 						state.trigger();
 					}
 				},
@@ -133,22 +146,27 @@ export function initRules_bc_speech_control() {
 			attempt_log: "PLAYER_NAME tried to use OOC in a message",
 			log: "PLAYER_NAME used OOC in a message",
 		},
+		dataDefinition: {
+			allowWhispers: {
+				Y: 370,
+				type: "toggle",
+				default: false,
+				description: "Allow whispers",
+			},
+		},
 		defaultLimit: ConditionsLimit.blocked,
 		init(state) {
-
-			//const check = (msg: SpeechMessageInfo): boolean => !msg.hasOOC;
-
+			const check = (msg: SpeechMessageInfo): boolean => !msg.hasOOC || msg.type !== "Chat" && (state.customData?.allowWhispers || msg.type !== "Whisper");
 			registerSpeechHook({
 				allowSend: (msg) => {
-					if (state.isEnforced && msg.hasOOC) {
-						console.log("OOC talk whas blocked");
+					if (state.isEnforced && !check(msg)) {
 						state.triggerAttempt();
 						return SpeechHookAllow.BLOCK;
 					}
 					return SpeechHookAllow.ALLOW;
 				},
 				onSend: (msg) => {
-					if (state.inEffect && msg.hasOOC) {
+					if (state.inEffect && !check(msg)) {
 						state.trigger();
 					}
 				},
@@ -217,9 +235,7 @@ export function initRules_bc_speech_control() {
 		name: "Forbid saying certain words in chat",
 		type: RuleType.Speech,
 		shortDescription: "based on a configurable blacklist",
-		longDescription:
-			"This rule forbids PLAYER_NAME to use certain words in the chat. The list of banned words can be configured. " +
-			"Checks are not case sensitive (forbidding 'no' also forbids 'NO' and 'No'). Doesn't affect emotes and OOC text, but does affect whispers.",
+		longDescription: "This rule forbids PLAYER_NAME to use certain words in the chat. The list of banned words can be configured. Checks are not case sensitive (forbidding 'no' also forbids 'NO' and 'No'). Doesn't affect emotes and OOC text, but does affect whispers. Wildcards are supported, use * to match any number of characters. Example: 'no*' forbids 'no', 'nope', 'nonsense', etc.",
 		keywords: ["limit", "restrict", "blacklist", "blocklist", "forbidden"],
 		triggerTexts: {
 			infoBeep: "You are not allowed to use the word 'USED_WORD'!",
@@ -233,30 +249,20 @@ export function initRules_bc_speech_control() {
 				default: [],
 				description: "All forbidden words:",
 				options: {
-					validate: /^[\p{L} ]*$/iu,
+					validate: /^[\p{L} *]*$/iu,
 				},
 			},
 		},
 		init(state) {
 			let transgression: undefined | string;
 			const check = (msg: SpeechMessageInfo): boolean => {
-				transgression = undefined;
 				if ((msg.type !== "Chat" && msg.type !== "Whisper") || !state.customData?.bannedWords)
 					return true;
-				state.customData?.bannedWords.forEach((bannedWord: string): undefined | string => {
-					const messageArray = msg.originalMessage.split(" ");
-					messageArray.forEach((msgWord: string): undefined | string => {
-						const msgToCheck: string = msgWord.replace(/\b(\w+)\b.*\b\1\b/g, "$1");
-						console.log("Message to Check: " + msgToCheck);
-						if (leven(msgToCheck.replace(/(.)\1+/g, "$1"), bannedWord.replace(/(.)\1+/g, "$1")) < 1) {
-							console.log("Found similarity to " + bannedWord + " in message: " + msg.originalMessage + ". Message blocked.");
-							transgression = msgWord + "(similar to " + bannedWord + ")";
-							return bannedWord;
-						}
-						return undefined;
-					});
-					return transgression;
-				});
+				transgression = state.customData?.bannedWords.find(i =>
+					(msg.noOOCMessage ?? msg.originalMessage).toLocaleLowerCase().match(
+						wildcardToWordRegExp(i)
+					)
+				);
 				return transgression === undefined;
 			};
 			registerSpeechHook({
@@ -280,9 +286,7 @@ export function initRules_bc_speech_control() {
 		name: "Forbid saying certain words in emotes",
 		type: RuleType.Speech,
 		shortDescription: "based on a configurable blacklist",
-		longDescription:
-			"This rule forbids PLAYER_NAME to use certain words as part of any emote messages. The list of banned words can be configured. " +
-			"Checks are not case sensitive (forbidding 'no' also forbids 'NO' and 'No').",
+		longDescription: "This rule forbids PLAYER_NAME to use certain words as part of any emote messages. The list of banned words can be configured. Checks are not case sensitive (forbidding 'no' also forbids 'NO' and 'No').",
 		keywords: ["limit", "restrict", "blacklist", "blocklist", "forbidden"],
 		triggerTexts: {
 			infoBeep: "You are not allowed to use the word 'USED_WORD'!",
@@ -296,7 +300,7 @@ export function initRules_bc_speech_control() {
 				default: [],
 				description: "All forbidden words:",
 				options: {
-					validate: /^[\p{L} ]*$/iu,
+					validate: /^[\p{L} *]*$/iu,
 				},
 			},
 		},
@@ -306,8 +310,8 @@ export function initRules_bc_speech_control() {
 				if (msg.type !== "Emote" || !state.customData?.bannedWords)
 					return true;
 				transgression = state.customData?.bannedWords.find(i =>
-					(msg.originalMessage).toLocaleLowerCase().match(
-						new RegExp(`([^\\p{L}]|^)${escapeRegExp(i.trim())}([^\\p{L}]|$)`, "iu")
+					(msg.noOOCMessage ?? msg.originalMessage).toLocaleLowerCase().match(
+						wildcardToWordRegExp(i)
 					)
 				);
 				return transgression === undefined;
@@ -365,11 +369,7 @@ export function initRules_bc_speech_control() {
 		type: RuleType.Speech,
 		loggable: false,
 		shortDescription: "only allow a set number of chat messages per minute",
-		longDescription:
-			"This rule limits PLAYER_NAME's ability to send a message to all people inside a chat room to only the set number per minute. " +
-			"Does not affect whispers or emotes, but does affect OOC. Note: Setting '0' will have no effect, as there is another rule to " +
-			"forbid open talking completely.",
-
+		longDescription: "This rule limits PLAYER_NAME's ability to send a message to all people inside a chat room to only the set number per minute. Does not affect whispers or emotes, but does affect OOC. Note: Setting '0' will have no effect, as there is another rule to forbid open talking completely.",
 		keywords: ["limit", "restrict", "loud", "saying", "speaking", "chatting", "slow", "fast"],
 		triggerTexts: {
 			infoBeep: "You exceeded the number of allowed chat messages per minute!",
@@ -446,9 +446,7 @@ export function initRules_bc_speech_control() {
 		type: RuleType.Speech,
 		loggable: false,
 		shortDescription: "only allow a set number of emotes per minute",
-		longDescription:
-			"This rule forbids PLAYER_NAME to send an emote (with * or /me) to all people inside a chat room to only the set number per minute. " +
-			"Note: Setting '0' will have no effect, as there is another rule to forbid using emotes completely.",
+		longDescription: "This rule forbids PLAYER_NAME to send an emote (with * or /me) to all people inside a chat room to only the set number per minute. Note: Setting '0' will have no effect, as there is another rule to forbid using emotes completely.",
 		keywords: ["restrict", "emoting", "acting", "slow", "fast"],
 		triggerTexts: {
 			infoBeep: "You exceeded the number of allowed emotes per minute!",
@@ -489,9 +487,7 @@ export function initRules_bc_speech_control() {
 		name: "Restrict sending whispers",
 		type: RuleType.Speech,
 		shortDescription: "except to defined roles",
-		longDescription:
-			"This rule forbids PLAYER_NAME to whisper anything to most people inside a chat room, except to the defined roles. " +
-			"Also affects whispered OOC messages.",
+		longDescription: "This rule forbids PLAYER_NAME to whisper anything to most people inside a chat room, except to the defined roles. Also affects whispered OOC messages.",
 		keywords: ["limit", "forbid", "whispering", "allowlist", "block", "whitelist"],
 		triggerTexts: {
 			infoBeep: "You are not allowed to whisper to TARGET_PLAYER!",
@@ -533,12 +529,7 @@ export function initRules_bc_speech_control() {
 		type: RuleType.Speech,
 		loggable: false,
 		shortDescription: "except from defined roles",
-		longDescription:
-			"This rule prevents PLAYER_NAME from receiving any whispers, except from the defined roles. If someone tries to send PLAYER_NAME " +
-			"a whisper message while this rule blocks them from doing so, they get an auto reply whisper, if the rule has an auto reply set " +
-			"(text field is not empty). PLAYER_NAME won't get any indication that she would have received a whisper unless the rule is not enforced, " +
-			" in which case she will see both the whisper and the auto reply. This rule can also be used (by dommes) to prevent getting unwanted whispers" +
-			"from strangers in public.",
+		longDescription: "This rule prevents PLAYER_NAME from receiving any whispers, except from the defined roles. If someone tries to send PLAYER_NAME a whisper message while this rule blocks them from doing so, they get an auto reply whisper, if the rule has an auto reply set (text field is not empty). PLAYER_NAME won't get any indication that she would have received a whisper unless the rule is not enforced, in which case she will see both the whisper and the auto reply. This rule can also be used (by dommes) to prevent getting unwanted whispers from strangers in public.",
 		keywords: ["limit", "forbid", "prevent", "whispering", "hearing", "listening", "allowlist", "block", "whitelist"],
 		defaultLimit: ConditionsLimit.blocked,
 		dataDefinition: {
@@ -593,10 +584,7 @@ export function initRules_bc_speech_control() {
 		name: "Restrict sending beep messages",
 		type: RuleType.Speech,
 		shortDescription: "except to selected members",
-		longDescription:
-			"This rule forbids PLAYER_NAME to send any beeps with message, except to the defined list of member numbers. " +
-			"Sending beeps without a message is not affected. Optionally, it can be set that PLAYER_NAME is only forbidden " +
-			"to send beeps while she is unable to use her hands (e.g. fixed to a cross).",
+		longDescription: "This rule forbids PLAYER_NAME to send any beeps with message, except to the defined list of member numbers. Sending beeps without a message is not affected. Optionally, it can be set that PLAYER_NAME is only forbidden to send beeps while she is unable to use her hands (e.g. fixed to a cross).",
 		triggerTexts: {
 			infoBeep: "You broke the rule that forbids sending a beep message to TARGET_PLAYER!",
 			attempt_log: "PLAYER_NAME broke a rule by trying to send a beep message to TARGET_PLAYER",
@@ -621,19 +609,18 @@ export function initRules_bc_speech_control() {
 			},
 		},
 		load(state) {
-			hookFunction("FriendListBeepMenuSend", 5, (args, next) => {
+			hookFunction("ServerSendBeepMessage", 5, (args, next) => {
+				const [target] = args;
 				if (state.inEffect &&
 					state.customData &&
-					(document.getElementById("FriendListBeepTextArea") as HTMLTextAreaElement | null)?.value &&
-					FriendListBeepTarget != null &&
-					!state.customData.whitelistedMemberNumbers.includes(FriendListBeepTarget) &&
+					!state.customData.whitelistedMemberNumbers.includes(target) &&
 					(!Player.CanInteract() || !state.customData.onlyWhenBound)
 				) {
 					if (state.isEnforced) {
-						state.triggerAttempt(FriendListBeepTarget);
+						state.triggerAttempt(target);
 						return;
 					}
-					state.trigger(FriendListBeepTarget);
+					state.trigger(target);
 				}
 				return next(args);
 			}, ModuleCategory.Rules);
@@ -645,13 +632,7 @@ export function initRules_bc_speech_control() {
 		type: RuleType.Speech,
 		loggable: false,
 		shortDescription: "and beep messages, except from selected members",
-		longDescription:
-			"This rule prevents PLAYER_NAME from receiving any beep (regardless if the beep carries a message or not), except for " +
-			"beeps from the defined list of member numbers. If someone tries to send PLAYER_NAME a beep message while this rule blocks " +
-			"them from doing so, they get an auto reply beep, if the rule has an auto reply set. PLAYER_NAME won't get any indication that " +
-			"she would have received a beep unless the rule is not enforced, in which case she will see both the beep and the auto reply. " +
-			"Optionally, the rule can be set to only activate while PLAYER_NAME is unable to use her hands (e.g. fixed to a cross).",
-
+		longDescription: "This rule prevents PLAYER_NAME from receiving any beep (regardless if the beep carries a message or not), except for beeps from the defined list of member numbers. If someone tries to send PLAYER_NAME a beep message while this rule blocks them from doing so, they get an auto reply beep, if the rule has an auto reply set. PLAYER_NAME won't get any indication that she would have received a beep unless the rule is not enforced, in which case she will see both the beep and the auto reply. Optionally, the rule can be set to only activate while PLAYER_NAME is unable to use her hands (e.g. fixed to a cross).",
 		keywords: ["limit", "forbid", "prevent", "reading", "whitelist", "allowlist"],
 		defaultLimit: ConditionsLimit.blocked,
 		dataDefinition: {
@@ -704,6 +685,7 @@ export function initRules_bc_speech_control() {
 								MemberName: Player.FriendNames?.get(data.MemberNumber) || "Unknown",
 								ChatRoomName: undefined,
 								Sent: true,
+								Read: true,
 								Private: false,
 								Time: new Date(),
 								Message: msg,
@@ -791,7 +773,7 @@ export function initRules_bc_speech_control() {
 		defaultLimit: ConditionsLimit.limited,
 		dataDefinition: {
 			stringWithReplacingSyntax: {
-				type: "textArea",
+				type: "string",
 				default: "[I,me;this cutie],[spoken_word;replaced_with_this_word]",
 				description: "List in syntax: [word1;substitute1],[w2,w3,...;s2],...",
 				options: /^([^/.*()][^()]*)?$/,
@@ -802,15 +784,10 @@ export function initRules_bc_speech_control() {
 				modify(info, message) {
 					if (state.isEnforced) {
 						const replaceSpokenMap = parseStringReplacingSyntax(state.customData?.stringWithReplacingSyntax);
-						const tmp_messages = message.split(" ");
-						tmp_messages.forEach((subject,index) => {
 						for (const [word, sub] of replaceSpokenMap.entries()) {
-								if(subject === word){
-									tmp_messages[index] = sub;
-								}
-							}
-						});
-						message = tmp_messages.join(" ");
+							const rx = new RegExp(`\\b${escapeRegExp(word)}\\b`, "g");
+							message = message.replaceAll(rx, sub);
+						}
 					}
 					return message;
 				},
@@ -818,29 +795,43 @@ export function initRules_bc_speech_control() {
 		},
 	});
 
-	/* TODO: Implement
-	// TODO: { TARGET_PLAYER: `${msg.target ? getCharacterName(msg.target, "[unknown]") : "[unknown]"} (${msg.target})` }
 	registerRule("speech_using_honorifics", {
 		name: "Using honorifics",
 		type: RuleType.Speech,
 		shortDescription: "in front of specific names in all chat, whisper and OOC messages",
 		longDescription: "Define a listing of words (e.g. Miss, Mistress, ...) where one of them always needs to be typed before any one out of a listing of names (e.g. Julia, Eve, ...) in all chat, whisper and OOC messages. Needs a certain syntax (e.g. [Goddess,Mistress;Lily,Clare],[slut;Mona], ...)",
 		triggerTexts: {
-			infoBeep: "You broke a rule to always use a honorific when speaking TARGET_PLAYER's name!",
-			attempt_log: "PLAYER_NAME almost broke a rule by forgetting to be polite to TARGET_PLAYER",
-			log: "PLAYER_NAME broke a rule by forgetting to be polite to TARGET_PLAYER"
+			infoBeep: "You broke a rule to always use a honorific when speaking TARGET_NAME's name!",
+			attempt_log: "PLAYER_NAME almost broke a rule by forgetting to be polite to TARGET_NAME",
+			log: "PLAYER_NAME broke a rule by forgetting to be polite to TARGET_NAME",
 		},
+		keywords: ["force", "respect"],
 		defaultLimit: ConditionsLimit.normal,
 		dataDefinition: {
 			stringWithRuleSyntax: {
 				type: "string",
-				default: "",
-				description: "List in syntax: [honorific1;name1],[h2,h3,...;n2,n3,...],...",
-				options: /^([^/.*()\s][^()]*)?$/
-			}
-		}
+				default: "[Sandra,Mia;Goddess],[Bert;Sir]",
+				description: "List in syntax: [name1,name2;honorific1],[n2,n3,...;h2],...",
+				options: /^([^/.*()\s][^()]*)?$/,
+			},
+		},
+		init(state) {
+			registerSpeechHook({
+				allowSend(info) {
+					let status = SpeechHookAllow.ALLOW;
+					if (!state.isEnforced) return status;
+					const replaceSpokenMap = parseStringReplacingSyntax(state.customData?.stringWithRuleSyntax);
+					for (const [name, honorific] of replaceSpokenMap.entries()) {
+						const rx = new RegExp(`(?<!\\b${honorific}\\s+)${name}`, "giu");
+						if (!rx.test(info.rawMessage)) continue;
+						state.trigger(null, { "TARGET_NAME": `${honorific} ${name}` });
+						status = SpeechHookAllow.BLOCK;
+					}
+					return status;
+				},
+			});
+		},
 	});
-	*/
 
 	registerRule("speech_force_retype", {
 		name: "Force to retype",
@@ -901,7 +892,7 @@ export function initRules_bc_speech_control() {
 		// 3. do not allow sending anything else when enforced
 		init(state) {
 			const check = (msg: SpeechMessageInfo): boolean => (
-				(msg.originalMessage).toLocaleLowerCase() === state.customData?.greetingSentence.trim().toLocaleLowerCase() &&
+				(msg.noOOCMessage ?? msg.originalMessage).toLocaleLowerCase() === state.customData?.greetingSentence.trim().toLocaleLowerCase() &&
 				msg.type === "Chat"
 			);
 			registerSpeechHook({
@@ -1148,7 +1139,7 @@ export function initRules_bc_speech_control() {
 		name: "Establish mandatory words",
 		type: RuleType.Speech,
 		shortDescription: "of which at least one needs to always be included when speaking",
-		longDescription: "This rule gives PLAYER_NAME a list of words from which at least one has to always be used in any chat message. The list of mandatory words can be configured. Checks are not case sensitive (adding 'miss' also works for 'MISS' and 'Miss' - Note: 'Miiiiissss' would also match). Doesn't affect whispers, emotes and OOC text. There is a toggle for affecting whispers, too.",
+		longDescription: "This rule gives PLAYER_NAME a list of words from which at least one has to always be used in any chat message. The list of mandatory words can be configured. Checks are not case sensitive (adding 'miss' also works for 'MISS' and 'Miss' - Note: 'Miiiiissss' would also match). Doesn't affect whispers, emotes and OOC text. There is a toggle for affecting whispers, too.  Wildcards are supported, use * to match any number of characters. Example: 'no*' forbids 'no', 'nope', 'nonsense', etc.",
 		keywords: ["force", "require", "talking", "saying", "certain", "specific"],
 		triggerTexts: {
 			infoBeep: "You forgot to include one of the mandatory words!",
@@ -1162,7 +1153,7 @@ export function initRules_bc_speech_control() {
 				default: [],
 				description: "At least one of these words always needs to be used:",
 				options: {
-					validate: /^[\p{L} ]*$/iu,
+					validate: /^[\p{L} *]*$/iu,
 					pageSize: 3,
 				},
 			},
@@ -1182,14 +1173,14 @@ export function initRules_bc_speech_control() {
 						)
 					) || !state.customData?.mandatoryWords?.length)
 					return true;
-				const checkMsg = (msg.originalMessage).toLocaleLowerCase();
+				const checkMsg = (msg.noOOCMessage ?? msg.originalMessage).toLocaleLowerCase();
 				const sounds = state.customData?.mandatoryWords.filter(e => /^[\p{L}]*$/iu.test(e));
 				if (checkMsg.trim() === "") {
 					return true;
 				}
 				return state.customData?.mandatoryWords.some(i =>
 					checkMsg.match(
-						new RegExp(`([^\\p{L}]|^)${escapeRegExp(i.trim())}([^\\p{L}]|$)`, "iu")
+						wildcardToWordRegExp(i)
 					)
 				) || checkMsg.split(/[^\p{L}]+/u).some(i => checkMessageForSounds(sounds, i, false));
 			};
@@ -1214,7 +1205,7 @@ export function initRules_bc_speech_control() {
 		name: "Establish mandatory words in emotes",
 		type: RuleType.Speech,
 		shortDescription: "of which at least one needs to always be included",
-		longDescription: "This rule gives PLAYER_NAME a list of words from which at least one has to always be used in any emote message. The list of mandatory words can be configured. Checks are not case sensitive (adding 'miss' also works for 'MISS' and 'Miss' - Note: 'Miiiiissss' would also match).",
+		longDescription: "This rule gives PLAYER_NAME a list of words from which at least one has to always be used in any emote message. The list of mandatory words can be configured. Checks are not case sensitive (adding 'miss' also works for 'MISS' and 'Miss' - Note: 'Miiiiissss' would also match).  Wildcards are supported, use * to match any number of characters. Example: 'no*' forbids 'no', 'nope', 'nonsense', etc.",
 		keywords: ["force", "require", "talking", "saying", "certain", "specific"],
 		triggerTexts: {
 			infoBeep: "You forgot to include one of the mandatory words!",
@@ -1228,7 +1219,7 @@ export function initRules_bc_speech_control() {
 				default: [],
 				description: "At least one of these words always needs to be used:",
 				options: {
-					validate: /^[\p{L} ]*$/iu,
+					validate: /^[\p{L} *]*$/iu,
 				},
 			},
 		},
@@ -1236,14 +1227,14 @@ export function initRules_bc_speech_control() {
 			const check = (msg: SpeechMessageInfo): boolean => {
 				if (msg.type !== "Emote" || !state.customData?.mandatoryWords?.length)
 					return true;
-				const checkMsg = (msg.originalMessage).toLocaleLowerCase();
+				const checkMsg = (msg.noOOCMessage ?? msg.originalMessage).toLocaleLowerCase();
 				const sounds = state.customData?.mandatoryWords.filter(e => /^[\p{L}]*$/iu.test(e));
 				if (checkMsg.trim() === "") {
 					return true;
 				}
 				return state.customData?.mandatoryWords.some(i =>
 					checkMsg.match(
-						new RegExp(`([^\\p{L}]|^)${escapeRegExp(i.trim())}([^\\p{L}]|$)`, "iu")
+						wildcardToWordRegExp(i)
 					)
 				) || checkMsg.split(/[^\p{L}]+/u).some(i => checkMessageForSounds(sounds, i, false));
 			};
@@ -1327,9 +1318,7 @@ export function initRules_bc_speech_control() {
 		type: RuleType.Speech,
 		loggable: false,
 		shortDescription: "force PLAYER_NAME to talk as if they were gagged",
-		longDescription:
-			"This rule forces PLAYER_NAME to talk as if they were gagged, automatically garbling all of their speech. " +
-			"This rule does not affect OOC. This rule only affects whispers if the rule \"Garble whispers while gagged\" is also in effect.",
+		longDescription: `This rule forces PLAYER_NAME to talk as if they were gagged, automatically garbling all of their speech. This rule does not affect OOC. This rule only affects whispers if the rule "Garble whispers while gagged" is also in effect.`,
 		keywords: ["saying", "talking", "gagtalk", "garbling", "forced"],
 		defaultLimit: ConditionsLimit.normal,
 		dataDefinition: {

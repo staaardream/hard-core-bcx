@@ -1346,16 +1346,24 @@ export class ModuleRules extends BaseModule {
 					const validator: ZodType<ConditionsCategorySpecificPublicData["rules"]> = zod.object({
 						enforce: zod.boolean(),
 						log: zod.boolean(),
-						customData: zod.record(zod.any()).optional(),
+						customData: zod.record(zod.string(), zod.any()).optional(),
 					});
 					const validationResult = validator.safeParse(data);
 					if (!validationResult.success) {
-						return [false, JSON.stringify(validationResult.error.format(), undefined, "\t")];
+						return [false, JSON.stringify(zod.prettifyError(validationResult.error), undefined, "\t")];
 					}
 					const validatedData = validationResult.data;
 					const definition = rules.get(condition);
 					if (!definition) {
 						return [false, `Unknown rule '${condition}'`];
+					}
+
+					if (definition.dataDefinition && isObject(validatedData.customData)) {
+						for (const [k, def] of Object.entries<RuleCustomDataEntryDefinition>(definition.dataDefinition)) {
+							if (validatedData.customData[k] === undefined) {
+								validatedData.customData[k] = cloneDeep(typeof def.default === "function" ? def.default() : def.default);
+							}
+						}
 					}
 
 					if (!guard_RuleCustomData(condition, validatedData.customData)) {

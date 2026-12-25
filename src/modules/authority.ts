@@ -109,9 +109,24 @@ export function checkPermissionAccessData(permData: PermissionInfo, accessLevel:
 	return accessLevel <= permData.min;
 }
 
+export function othersBCXAccessBlockedByRule(): boolean {
+	const blockRule = RulesGetRuleState("block_BCX_access_to_others");
+	if (!blockRule.isEnforced) {
+		return false;
+	}  else if (blockRule.customData?.onlyWhenRestrainedToggle && Player.CanInteract()) {
+		return false;
+	}
+	return true;
+}
+
 function selfAccessBlockedByRule(permData: PermissionInfo): boolean {
 	const blockRule = RulesGetRuleState("block_BCX_permissions");
-	if (!blockRule.isEnforced || (permData.self && permData.min === AccessLevel.self)) {
+	if (!blockRule.isEnforced) {
+		return false;
+	}
+	if (permData.self && permData.min === AccessLevel.self) {
+		return false;
+	} else if (blockRule.customData?.onlyWhenRestrainedToggle && Player.CanInteract()) {
 		return false;
 	}
 	return true;
@@ -624,6 +639,7 @@ export class ModuleAuthority extends BaseModule {
 					}
 					respond(result);
 					result = "";
+					void result;
 				}
 			} else if (permissionsList[subcommand as BCX_Permissions] !== undefined) {
 				const subcommand2 = (argv[1] || "").toLocaleLowerCase();
@@ -731,7 +747,7 @@ export class ModuleAuthority extends BaseModule {
 				return res + `Done!`;
 			},
 			importPermissions: ["authority_grant_self", "authority_revoke_self", "authority_edit_min"],
-			importValidator: zod.record(zod.tuple([zod.boolean(), zod.nativeEnum(AccessLevel)])),
+			importValidator: zod.record(zod.string(), zod.tuple([zod.boolean(), zod.enum(AccessLevel)])),
 		});
 	}
 

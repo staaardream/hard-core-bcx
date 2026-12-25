@@ -148,10 +148,10 @@ function debugTransformThing(event: PromiseRejectionEvent): ErrorEvent {
 
 		// We're about to reconstruct filename:lineno:colno info from the first stack frame
 		const stack = `${event.reason.stack}`.split("\n");
-		const lastFrameLoc = stack[1].match(/\((.*):(\d+):(\d+)\)$/) ?? [null, "", 0, 0];
+		const lastFrameLoc = stack[1]?.match(/\((.*):(\d+):(\d+)\)$/) ?? stack[0]?.match(/\((.*):(\d+):(\d+)\)$/) ?? [null, "", 0, 0];
 		info.filename = lastFrameLoc[1];
-		info.lineno = parseInt(lastFrameLoc[2], 10);
-		info.colno = parseInt(lastFrameLoc[3], 10);
+		info.lineno = CommonIsInteger(lastFrameLoc[2]) ? lastFrameLoc[2] : CommonParseInt(lastFrameLoc[2]) ?? 0;
+		info.colno = CommonIsInteger(lastFrameLoc[3]) ? lastFrameLoc[3] : CommonParseInt(lastFrameLoc[3]) ?? 0;
 	}
 	const error = new ErrorEvent("ErrorEvent", info);
 	return error;
@@ -261,6 +261,7 @@ export function showErrorOverlay(
 	overlay.style.inset = "0px";
 	overlay.style.zIndex = "999999";
 	overlay.style.background = "#00000090";
+	overlay.style.fontSize = "medium";
 
 	// Nice window
 	const win = document.createElement("div");
@@ -302,7 +303,7 @@ export function showErrorOverlay(
 				navigator.clipboard.writeText(contentElem.value);
 			} else {
 				try {
-					// eslint-disable-next-line deprecation/deprecation
+					// eslint-disable-next-line @typescript-eslint/no-deprecated
 					document.execCommand("copy");
 				} catch (err) {
 					/* Ignore */
@@ -583,8 +584,8 @@ function bcxSocketEmit(this: any, ...args: unknown[]) {
 }
 
 // Click origin
-let originalClick: undefined | ((event: MouseEvent) => void);
-function bcxClick(this: any, event: MouseEvent) {
+let originalClick: undefined | ((event: PointerEvent) => void);
+function bcxClick(this: any, event: PointerEvent) {
 	const ctx = debugContextStart(`Canvas click`, {
 		root: true,
 		modArea: "",

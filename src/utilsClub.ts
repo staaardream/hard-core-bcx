@@ -189,6 +189,9 @@ interface DrawImageExOptions {
 	Zoom?: number;
 }
 
+// Grab BC's own DrawImageEx so we can reuse that
+const BCDrawImageEx = globalThis.DrawImageEx;
+
 /**
  * Draws an image on canvas, applying all options
  * @param {string | HTMLImageElement | HTMLCanvasElement} Source - URL of image or image itself
@@ -220,48 +223,7 @@ export function DrawImageEx(
 		Zoom = 1,
 	}: DrawImageExOptions = {}
 ) {
-	if (typeof Source === "string") {
-		Source = DrawGetImage(Source);
-		if (!Source.complete) return false;
-		if (!Source.naturalWidth) return true;
-	}
-
-	const sizeChanged = Width != null || Height != null;
-	if (Width == null) {
-		Width = SourcePos ? SourcePos[2] : Source.width;
-	}
-	if (Height == null) {
-		Height = SourcePos ? SourcePos[3] : Source.height;
-	}
-
-	Canvas.save();
-
-	Canvas.globalCompositeOperation = "source-over";
-	Canvas.globalAlpha = Alpha;
-	Canvas.translate(X, Y);
-
-	if (Zoom !== 1) {
-		Canvas.scale(Zoom, Zoom);
-	}
-
-	if (Invert) {
-		Canvas.transform(1, 0, 0, -1, 0, Height);
-	}
-
-	if (Mirror) {
-		Canvas.transform(-1, 0, 0, 1, Width, 0);
-	}
-
-	if (SourcePos) {
-		Canvas.drawImage(Source, SourcePos[0], SourcePos[1], SourcePos[2], SourcePos[3], 0, 0, Width, Height);
-	} else if (sizeChanged) {
-		Canvas.drawImage(Source, 0, 0, Width, Height);
-	} else {
-		Canvas.drawImage(Source, 0, 0);
-	}
-
-	Canvas.restore();
-	return true;
+	return BCDrawImageEx(Source, Canvas, X, Y, { Alpha, SourcePos, Width, Height, Invert, Mirror, Zoom });
 }
 
 export function DrawImageBCX(Name: string, X: number, Y: number, options?: DrawImageExOptions): boolean {
@@ -352,20 +314,18 @@ export function getCharacterNickname(memberNumber: number, defaultText: string |
 	return getCharacterName(memberNumber, defaultText);
 }
 
-export function itemColorsEquals(color1: null | undefined | string | string[], color2: null | undefined | string | string[]): boolean {
-	if (color1 == null) {
-		color1 = "Default";
-	} else if (Array.isArray(color1) && color1.length === 1) {
-		color1 = color1[0];
-	}
-
-	if (color2 == null) {
-		color2 = "Default";
-	} else if (Array.isArray(color2) && color2.length === 1) {
-		color2 = color2[0];
-	}
-
-	return (!Array.isArray(color1) || !Array.isArray(color2)) ? color1 === color2 : CommonArraysEqual(color1, color2);
+export function itemColorsEquals(
+	color1: null | undefined | ItemColor,
+	color2: null | undefined | ItemColor,
+	asset1: Asset,
+	asset2: Asset
+): boolean {
+	color1 ??= [...asset1.DefaultColor];
+	color2 ??= [...asset2.DefaultColor];
+	return CommonArraysEqual(
+		ServerParseColor(asset1, color1, asset1.Group.ColorSchema),
+		ServerParseColor(asset2, color2, asset2.Group.ColorSchema)
+	);
 }
 
 export function showHelp(helpText: string) {
@@ -379,7 +339,7 @@ export function showHelp(helpText: string) {
 	});
 }
 
-type RoomInfo = Omit<ChatRoom, "Character">;
+type RoomInfo = Omit<ServerChatRoomData, "Character">;
 
 export function getCurrentRoomData(): RoomInfo | null {
 	if (!ChatRoomData)
